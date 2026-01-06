@@ -1,0 +1,28 @@
+{
+  "rules": {
+    "no-console-sensitive": "error",
+    "no-hardcoded-secrets": "error",
+    "no-hardcoded-endpoints": "error",
+    "require-env-vars": "warn"
+  },
+  "patterns": {
+    "sensitive_data": [
+      "ssn",
+      "social",
+      "password",
+      "token",
+      "key",
+      "secret",
+      "api_key",
+      "auth",
+      "credential",
+      "private"
+    ],
+    "endpoints": [
+      "localhost",
+      "127.0.0.1",
+      "192.168",
+      "10.0.0"
+    ]
+  }
+}

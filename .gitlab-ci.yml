@@ -1,0 +1,1151 @@
+##############################################################
+# ENTERPRISE FULL PIPELINE - BUGFIX → RELEASE / DEV
+##############################################################
+
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BEFORE_SHA == "0000000000000000000000000000000000000000"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_MESSAGE =~ /Merge branch/ || $CI_COMMIT_MESSAGE =~ /Merge pull request/'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+      when: always
+    - when: never
+
+stages:
+  - quality
+  - security
+  - test
+  - sentry_release       # <--- NEW stage
+  - terraform-validate  # new stage for terraform validation
+  - terraform-plan      # new stage for terraform plan
+  - terraform-apply     # new stage for terraform apply
+  - feature_mr
+  - feature_approve
+  - feature_merge
+  - decide_branch
+  - hotfix_mr        # new stage for hotfix MR creation
+  - hotfix_approve   # new stage for approval
+  - hotfix_merge     # new stage for merging to main
+  - hotfix_sync      # new stage for syncing back to dev
+  - mr 
+  - approve 
+  - merge 
+  - build
+  - staging_mr
+  - staging_approve
+  - staging_merge
+  - release_mr
+  - release_approve
+  - release_merge
+  - prod_mr
+  - prod_approve
+  - prod_merge
+  - tag
+
+variables:
+  BASE_BRANCH: "dev"
+  RELEASE_PREFIX: "release/v"
+  PROD_BRANCH: "main"
+  GIT_DEPTH: "0"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+default:
+  image: python:3.11
+  before_script:
+    - pip install --upgrade pip
+    - pip install black ruff mypy pylint pytest bandit pip-audit requests
+
+
+##############################################################
+# 1) QUALITY CHECKS
+##############################################################
+# auto_format_and_test:
+#   stage: quality
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^dev$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+#   script:
+#     - black .
+#     - ruff check . --fix
+#     - mypy --config-file mypy.ini . || true
+#     - pylint $(git ls-files '*.py') || true
+#     - pytest -q --disable-warnings --maxfail=1
+
+# ##############################################################
+# # 2) SECURITY SCANS
+# ##############################################################
+# security_scan:
+#   stage: security
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^dev$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+#   script:
+#     - bandit -qr . || true
+#     - pip-audit || true
+
+##############################################################
+# 3) SANITY TESTS
+##############################################################
+# sanity_test:
+#   stage: test
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/'
+#       when: always
+#     - if: '$CI_COMMIT_BRANCH =~ /^bugfix\//'
+#       when: always
+#   script:
+#     - echo "=== Running sanity tests ==="
+#     - pytest tests/sanity --disable-warnings --maxfail=1 || true
+#     - echo "Sanity tests completed......Dev - feature/v0 -bugfix/v0"
+
+
+##############################################g################
+# 4) REMAINING QA / INTEGRATION TESTS
+##############################################################
+# sentry_test:ir
+#   stage: sentry_release
+#   image: python:3.12
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH =~ /^dev$/ || $CI_COMMIT_BRANCH =~ /^release\//'
+#       when: always
+#   before_script:
+#     - pip install --upgrade pip
+#     - apt-get update && apt-get install -y git curl
+#     - curl -sL https://sentry.io/get-cli/ | bash
+#   script:
+#     # Hardcode DSN and release
+#     - export SENTRY_DSN="https://3445a61b6a12aa61512a09ef58598b62@o4510458020102144.ingest.us.sentry.io/4510458023444480"
+#     - export SENTRY_RELEASE=$(git rev-parse HEAD)
+
+#     # Create a Sentry release
+#     - sentry-cli --auth-token $SENTRY_AUTH_TOKEN releases --org $SENTRY_ORG --project $SENTRY_PROJECT new $SENTRY_RELEASE
+#     - sentry-cli --auth-token $SENTRY_AUTH_TOKEN releases --org $SENTRY_ORG --project $SENTRY_PROJECT set-commits --auto $SENTRY_RELEASE
+#     - sentry-cli --auth-token $SENTRY_AUTH_TOKEN releases --org $SENTRY_ORG --project $SENTRY_PROJECT finalize $SENTRY_RELEASE
+
+#     # Manually send a test error to Sentry
+#     - sentry-cli send-event --release $SENTRY_RELEASE --level error -m "Test Sentry event from GitLab pipeline"
+
+
+remaining_qa_tests:
+  stage: test
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^dev$/ || $CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+  image: python:3.12
+
+  before_script:
+    - pip install --upgrade pip
+    - pip install pytest
+
+    # # Install Sentry CLI globally
+    # - curl -sL https://sentry.io/get-cli/ | bash
+    # - export PATH="/usr/local/bin:$PATH"
+
+  script:
+    # Export Sentry env variables
+    # - export SENTRY_AUTH_TOKEN="$SENTRY_AUTH_TOKEN"
+    # - export SENTRY_ORG="$SENTRY_ORG"
+    # - export SENTRY_PROJECT="$SENTRY_PROJECT"
+    # - export SENTRY_DSN="$SENTRY_DSN"
+    # - export SENTRY_RELEASE=$(git rev-parse HEAD)
+
+    # - echo "=== Running remaining QA tests ==="
+
+    # -------- UNIT TESTS --------
+    - echo "--- UNIT TESTS ---" > qa_log.txt
+    - pytest tests --disable-warnings --maxfail=1 >> qa_log.txt 2>&1
+    - UNIT_EXIT_CODE=$?
+
+    # # -------- INTEGRATION TESTS --------
+    # - echo "\n--- INTEGRATION TESTS ---" >> qa_log.txt
+    # - |
+    #   if [ -d "tests/integration" ]; then
+    #     pytest tests/integration --disable-warnings --maxfail=1 >> qa_log.txt 2>&1
+    #     INT_EXIT_CODE=$?
+    #   else
+    #     echo "❌ Integration test folder missing" >> qa_log.txt
+    #     INT_EXIT_CODE=1
+    #   fi
+
+    # # -------- SEND RESULT ------ && [ $INT_EXIT_CODE -eq 0 ];--
+    - |
+      if [ $UNIT_EXIT_CODE -eq 0 ]; then
+         echo "qa_result=success" > qa_result.env
+         echo "\nQA RESULT: SUCCESS" >> qa_log.txt
+       else
+         echo "qa_result=fail" > qa_result.env
+         echo "\nQA RESULT: FAIL" >> qa_log.txt
+      fi
+
+    #     echo "❌ Sending failure event to Sentry..." 
+    #     sentry-cli send-event \
+    #       --release "$SENTRY_RELEASE" \
+    #       --level error \
+    #       -m "CI QA Tests Failed on branch $CI_COMMIT_BRANCH"
+    #   fi
+
+    # ALWAYS SUCCESS – pipeline never fails
+    - exit 0
+
+  artifacts:
+    paths:
+      - qa_log.txt
+    reports:
+      dotenv: qa_result.env
+
+##############################################################
+# 4) TERRAFORM - AUTOMATION 
+##############################################################
+
+terraform-validate:
+  stage: terraform-validate
+  image: 
+    name: hashicorp/terraform:1.9
+    entrypoint: [""]    # IMPORTANT FIX
+  before_script:
+  - terraform --version
+  - terraform init
+  script:
+    - terraform fmt -check
+    - terraform validate
+  # only:
+  #   - dev
+  #   - main
+  #   - merge_requests
+
+terraform-plan:
+  stage: terraform-plan
+  image: 
+    name: hashicorp/terraform:1.9
+    entrypoint: [""] 
+  before_script:
+  - terraform --version
+  - terraform init
+  script:
+    - terraform plan -var="env=${CI_COMMIT_REF_NAME}"
+  # only:
+  #   - dev
+  #   - main
+  #   - merge_requests
+
+terraform-apply:
+  stage: terraform-apply
+  image: 
+    name: hashicorp/terraform:1.9
+    entrypoint: [""]
+  before_script:
+  - terraform --version
+  - terraform init
+  script:
+    - terraform apply -auto-approve -var="env=$CI_COMMIT_REF_NAME"
+  # only:
+  #   - dev
+  #   - main
+  #when: manual
+
+
+
+##############################################################
+# 4) CREATE MR FEATURE BRANCH 
+##############################################################
+create_feature_mr:
+  stage: feature_mr
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+      gitlab = os.getenv("CI_SERVER_URL")
+      project = os.getenv("CI_PROJECT_ID")
+      source = os.getenv("CI_COMMIT_BRANCH")
+      target = os.getenv("BASE_BRANCH")
+      token = os.getenv("GITLAB_TOKEN")
+      headers = {"PRIVATE-TOKEN": token}
+
+      # Check if MR exists
+      url = f"{gitlab}/api/v4/projects/{project}/merge_requests?source_branch={source}&target_branch={target}&state=opened"
+      r = requests.get(url, headers=headers)
+      data = r.json()
+
+      if data:
+          iid = data[0]["iid"]
+          print(f"ℹ️ MR already exists: {iid}")
+      else:
+          payload = {"source_branch": source, "target_branch": target, "title": f"Auto MR: {source} → {target}"}
+          r = requests.post(f"{gitlab}/api/v4/projects/{project}/merge_requests", headers=headers, json=payload)
+          iid = r.json()["iid"]
+          print(f"✅ Created MR: {iid}")
+
+      open("mr_iid.txt", "w").write(str(iid))
+      EOF
+  artifacts:
+    paths: [mr_iid.txt]
+
+# =====================================
+# 4) APPROVE MR
+# =====================================
+auto_feature_approve:
+  stage: feature_approve
+  needs: ["create_feature_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      iid = open("mr_iid.txt").read().strip()
+      token = os.getenv("GITLAB_TOKEN")
+      url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve"
+      r = requests.post(url, headers={"PRIVATE-TOKEN": token})
+      print("Approve:", r.status_code, r.text)
+      EOF
+  artifacts:
+    paths: [mr_iid.txt]
+
+# =====================================
+# 5) MERGE MR
+# =====================================
+auto_feature_merge:
+  stage: feature_merge
+  needs: ["auto_feature_approve"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^feature\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      iid = open("mr_iid.txt").read().strip()
+      token = os.getenv("GITLAB_TOKEN")
+      url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge"
+      r = requests.put(url, headers={"PRIVATE-TOKEN": token}, json={"should_remove_source_branch": True})
+      print("Merge:", r.status_code, r.text)
+      EOF
+  artifacts:
+    paths: [mr_iid.txt]
+    
+##############################################################
+# 1) PROMOTE OR FIX: Decide next branch
+##############################################################
+promote_or_fix:
+  stage: decide_branch
+  needs: ["remaining_qa_tests"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+      when: always
+  script:
+    - echo "=== Determining next branch ==="
+    - echo "QA RESULT = $qa_result"
+    - |
+      if [ "$qa_result" = "success" ]; then
+        echo "✅ QA passed, promote to release branch"
+        NEXT_BRANCH="release"
+      else
+        echo "❌ QA failed, fallback to dev branch"
+        NEXT_BRANCH="${BASE_BRANCH}"
+      fi
+      echo "NEXT_BRANCH=$NEXT_BRANCH" > next_branch.env
+  artifacts:
+    reports:
+      dotenv: next_branch.env
+
+##############################################################
+# 2) CREATE MR TO NEXT BRANCH
+##############################################################
+create_next_mr:
+  stage: mr
+  needs: ["promote_or_fix"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+  script:
+    - test -n "$NEXT_BRANCH" || (echo "❌ NEXT_BRANCH empty"; exit 1)
+    - echo "SOURCE = $CI_COMMIT_BRANCH"
+    - echo "TARGET = $NEXT_BRANCH"
+    - |
+      python3 - <<'EOF'
+      import os, requests, sys, re
+
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      source = os.getenv("CI_COMMIT_BRANCH")
+      target = os.getenv("NEXT_BRANCH")
+      token = os.getenv("GITLAB_TOKEN")
+
+      headers = {"PRIVATE-TOKEN": token}
+
+      # ======================================================
+      # IF TARGET == release → auto-generate next release/vN
+      # ======================================================
+      if target == "release":
+          print("➡ Calculating next release version...")
+
+          # Get all branches
+          r = requests.get(f"{gitlab}/api/v4/projects/{pid}/repository/branches", headers=headers)
+          if r.status_code != 200:
+              print("❌ Failed to get branches:", r.text)
+              sys.exit(1)
+
+          branches = [b["name"] for b in r.json()]
+
+          # Extract only release/vN using regex
+          versions = []
+          pattern = re.compile(r"^release/v(\d+)$")
+
+          for b in branches:
+              match = pattern.match(b)
+              if match:
+                  versions.append(int(match.group(1)))
+
+          # Find next version
+          next_version = max(versions) + 1 if versions else 1
+          target_branch = f"release/v{next_version}"
+
+          print(f"➡ Next Release Branch = {target_branch}")
+
+          # Check if branch already exists
+          check = requests.get(
+              f"{gitlab}/api/v4/projects/{pid}/repository/branches/{target_branch}",
+              headers=headers
+          )
+
+          if check.status_code == 200:
+              print(f"ℹ️ Release branch exists → {target_branch}")
+          else:
+              # Create branch
+              print(f"➡ Creating release branch: {target_branch}")
+              r2 = requests.post(
+                  f"{gitlab}/api/v4/projects/{pid}/repository/branches",
+                  headers=headers,
+                  json={"branch": target_branch, "ref": source}
+              )
+              if r2.status_code >= 300:
+                  print("❌ Failed to create release branch:", r2.text)
+                  sys.exit(1)
+              print(f"✔ Created release branch: {target_branch}")
+
+      else:
+          # For failed QA → target = dev or main
+          target_branch = target
+          print(f"➡ QA failed → MR target = {target_branch}")
+
+      # ======================================================
+      # CREATE OR REUSE MR
+      # ======================================================
+      r = requests.get(
+          f"{gitlab}/api/v4/projects/{pid}/merge_requests"
+          f"?source_branch={source}&target_branch={target_branch}&state=opened",
+          headers=headers
+      )
+      if r.status_code != 200:
+          print("❌ Failed to check MR:", r.text)
+          sys.exit(1)
+
+      existing = r.json()
+
+      if existing:
+          iid = existing[0]["iid"]
+          print(f"ℹ️ MR already exists → IID={iid}")
+      else:
+          payload = {
+              "source_branch": source,
+              "target_branch": target_branch,
+              "title": f"Auto MR {source} → {target_branch}"
+          }
+          r2 = requests.post(
+              f"{gitlab}/api/v4/projects/{pid}/merge_requests",
+              headers=headers,
+              json=payload
+          )
+          if r2.status_code >= 300:
+              print("❌ Failed to create MR:", r2.text)
+              sys.exit(1)
+          iid = r2.json()["iid"]
+          print(f"✔ Created MR → IID={iid}")
+
+      # Save MR + branch
+      with open("mr_iid.txt", "w") as f:
+          f.write(str(iid))
+      with open("release_branch.txt", "w") as f:
+          f.write(target_branch)
+      EOF
+  artifacts:
+    paths:
+      - mr_iid.txt
+      - release_branch.txt
+
+##############################################################
+# 3) AUTO APPROVE AND CREATE RELEASE BRANCH
+##############################################################
+auto_approve:
+  stage: approve
+  needs: ["create_next_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests, sys
+
+      token = os.getenv("GITLAB_TOKEN")
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+
+      # Read MR IID
+      try:
+          iid = open("mr_iid.txt").read().strip()
+      except:
+          print("❌ MR IID missing")
+          sys.exit(1)
+
+      mr_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}"
+      approve_url = f"{mr_url}/approve"
+
+      # --- Check MR details first ---
+      mr = requests.get(mr_url, headers={"PRIVATE-TOKEN": token})
+      if mr.status_code != 200:
+          print("⚠ Cannot fetch MR. Skipping approval.")
+          sys.exit(0)
+
+      data = mr.json()
+
+      # Skip if MR has zero changes
+      if data.get("changes_count") == 0:
+          print("⚠ MR has no changes. Skipping approval.")
+          sys.exit(0)
+
+      # --- Try to approve MR ---
+      r = requests.post(approve_url, headers={"PRIVATE-TOKEN": token})
+
+      if r.status_code in (200, 201):
+          print("✔ MR approved.")
+          sys.exit(0)
+
+      # Skip 401/403 (GitLab returns this when MR has no changes or cannot be auto-approved)
+      if r.status_code in (401, 403):
+          print(f"⚠ Approval skipped ({r.status_code}). Reason: {r.text}")
+          sys.exit(0)
+
+      # Other errors → fail pipeline
+      print("❌ MR approval failed:", r.text)
+      sys.exit(1)
+      EOF
+  artifacts:
+    paths:
+      - mr_iid.txt
+      - release_branch.txt
+
+
+##############################################################
+# 4) AUTO MERGE SAFELY
+##############################################################
+auto_merge:
+  stage: merge
+  needs: ["auto_approve"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^bugfix$/ || $CI_COMMIT_BRANCH =~ /^bugfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests, sys
+
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+
+      try:
+          iid = open("mr_iid.txt").read().strip()
+          target_branch = open("release_branch.txt").read().strip()
+      except:
+          print("❌ Required files missing")
+          sys.exit(1)
+
+      # 1️⃣ Get MR details first
+      mr_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}"
+      r = requests.get(mr_url, headers={"PRIVATE-TOKEN": token})
+      if r.status_code != 200:
+          print("❌ Cannot fetch MR details:", r.text)
+          sys.exit(1)
+
+      mr_info = r.json()
+
+      # 2️⃣ Check if mergeable
+      if mr_info.get("merge_status") != "can_be_merged":
+          print(f"ℹ️ MR {iid} cannot be merged safely (status: {mr_info.get('merge_status')}). Exiting safely.")
+          sys.exit(0)  # safe exit
+
+      # 3️⃣ Merge MR safely
+      merge_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge"
+      payload = {"merge_when_pipeline_succeeds": True, "should_remove_source_branch": False}
+      r2 = requests.put(merge_url, headers={"PRIVATE-TOKEN": token}, json=payload)
+
+      if r2.status_code in [200, 201]:
+          print(f"✅ MR {iid} scheduled to merge into {target_branch}")
+      else:
+          print(f"❌ MR {iid} merge failed:", r2.status_code, r2.text)
+          sys.exit(1)
+      EOF
+  artifacts:
+    paths:
+      - mr_iid.txt
+      - release_branch.txt
+
+##############################################################
+# 7) BUILD, RELEASE, PROD, TAG FLOW (normal)
+##############################################################
+build_after_merge:
+  stage: build
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "release"'
+  script:
+    - pip install -r requirements.txt || true
+
+##############################################################
+# 5) DEV → create_staging_mr:
+##############################################################
+create_staging_mr:
+  stage: staging_mr
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests, sys, urllib.parse
+
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      source_branch = "dev"
+      target_branch = "bugfix/v1"
+      token = os.getenv("GITLAB_TOKEN")
+      headers = {"PRIVATE-TOKEN": token}
+      base = gitlab.rstrip('/')
+
+      def safe_req(m, url, **kwargs):
+          r = getattr(requests, m)(url, headers=headers, **kwargs)
+          # ensure JSON parse safe
+          try:
+              body = r.json()
+          except Exception:
+              body = r.text
+          return r, body
+
+      # -----------------------------
+      # CHECK IF BRANCH EXISTS
+      # -----------------------------
+      branch_url = f"{base}/api/v4/projects/{pid}/repository/branches/{urllib.parse.quote(target_branch, safe='')}"
+      r, body = safe_req('get', branch_url)
+      if r.status_code == 200:
+          print(f"ℹ️ Branch '{target_branch}' already exists → attempting to delete and recreate (overwrite)")
+          # Try delete (permissions required)
+          del_url = f"{base}/api/v4/projects/{pid}/repository/branches/{urllib.parse.quote(target_branch, safe='')}"
+          rdel, bdel = safe_req('delete', del_url)
+          if rdel.status_code in (200, 204):
+              print(f"✅ Deleted existing branch '{target_branch}'")
+          else:
+              print(f"⚠️ Failed to delete existing branch '{target_branch}': {rdel.status_code} {bdel}")
+              print("➡ Continuing: will attempt to create or reuse MR even if branch wasn't recreated.")
+      else:
+          print(f"➡ Branch '{target_branch}' does not exist yet - will create from '{source_branch}'")
+
+      # -----------------------------
+      # CREATE BRANCH (if missing)
+      # -----------------------------
+      create_url = f"{base}/api/v4/projects/{pid}/repository/branches"
+      rcreate, bcreate = safe_req('post', create_url, json={"branch": target_branch, "ref": source_branch})
+      if rcreate.status_code in (200,201):
+          print(f"✅ Created branch '{target_branch}'")
+      else:
+          # If branch exists and creation failed due to already exists, continue
+          print(f"ℹ️ Create branch response: {rcreate.status_code} {bcreate}")
+
+      # -----------------------------
+      # CHECK OR CREATE MERGE REQUEST
+      # -----------------------------
+      list_url = (
+          f"{base}/api/v4/projects/{pid}/merge_requests"
+          f"?source_branch={urllib.parse.quote(source_branch, safe='')}&target_branch={urllib.parse.quote(target_branch, safe='')}&state=opened"
+      )
+      rlist, blist = safe_req('get', list_url)
+      if rlist.status_code != 200:
+          print("❌ Failed to list merge requests:", rlist.status_code, blist)
+          sys.exit(1)
+      if blist:
+          iid = blist[0]["iid"]
+          print(f"ℹ️ Existing MR found: IID={iid}")
+      else:
+          payload = {
+              "source_branch": source_branch,
+              "target_branch": target_branch,
+              "title": "Promote dev → staging"
+          }
+          rmr, bmr = safe_req('post', f"{base}/api/v4/projects/{pid}/merge_requests", json=payload)
+          if rmr.status_code not in (200,201):
+              print(f"❌ MR creation failed: {rmr.status_code} {bmr}")
+              sys.exit(1)
+          iid = bmr["iid"]
+          print(f"✅ Created new MR: IID={iid}")
+
+      # Save MR
+      with open("staging_mr.txt", "w") as f:
+          f.write(str(iid))
+      EOF
+  artifacts:
+    paths:
+      - staging_mr.txt
+
+approve_staging_mr:
+  stage: staging_approve
+  needs: ["create_staging_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests
+      iid=open("staging_mr.txt").read().strip()
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+      r=requests.post(
+        f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve",
+        headers={"PRIVATE-TOKEN":token})
+      print(r.text)
+      EOF
+  artifacts: { paths: [staging_mr.txt] }
+merge_staging_mr:
+  stage: staging_merge
+  needs: ["approve_staging_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests
+      iid=open("staging_mr.txt").read().strip()
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+      r=requests.put(
+        f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge",
+        headers={"PRIVATE-TOKEN":token})
+      print(r.text)
+      EOF
+  artifacts: { paths: [staging_mr.txt] }
+  
+# ##############################################################
+# # 6) STAGING → RELEASE (versioned)
+# ##############################################################
+# create_release_mr:
+#   stage: release_mr
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH == "bugfix/v1"'
+#   script:
+#     - |
+#       python3 - <<'EOF'
+#       import os, requests, re
+
+#       gitlab=os.getenv("CI_SERVER_URL")
+#       pid=os.getenv("CI_PROJECT_ID")
+#       token=os.getenv("GITLAB_TOKEN")
+#       headers={"PRIVATE-TOKEN":token}
+
+#       source="bugfix/v1"
+
+#       tags = requests.get(
+#         f"{gitlab}/api/v4/projects/{pid}/repository/tags",
+#         headers=headers).json()
+
+#       version=1
+#       if tags:
+#           numeric=[t["name"] for t in tags if re.match(r'^v[0-9]+$',t["name"])]
+#           if numeric:
+#               v=max(int(x[1:]) for x in numeric)
+#               version=v+1
+
+#       release_branch=f"release-v{version}"
+
+#       # create release branch
+#       requests.post(
+#         f"{gitlab}/api/v4/projects/{pid}/repository/branches",
+#         headers=headers,json={"branch":release_branch,"ref":source})
+
+#       # create MR
+#       r=requests.post(
+#         f"{gitlab}/api/v4/projects/{pid}/merge_requests",
+#         headers=headers,
+#         json={"source_branch":source,"target_branch":release_branch,
+#               "title":f"Promote staging → {release_branch}"})
+
+#       iid=r.json()["iid"]
+
+#       open("release_mr.txt","w").write(str(iid))
+#       open("release_branch.txt","w").write(release_branch)
+#       EOF
+#   artifacts: { paths: [release_mr.txt, release_branch.txt] }
+
+# approve_release_mr:
+#   stage: release_approve
+#   needs: ["create_release_mr"]
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH == "bugfix/v1"'
+#   script:
+#     - |
+#       python3 - <<'EOF'
+#       import os,requests
+#       iid=open("release_mr.txt").read().strip()
+#       token=os.getenv("GITLAB_TOKEN")
+#       gitlab=os.getenv("CI_SERVER_URL")
+#       pid=os.getenv("CI_PROJECT_ID")
+#       r=requests.post(
+#         f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve",
+#         headers={"PRIVATE-TOKEN":token})
+#       print(r.text)
+#       EOF
+#   artifacts: { paths: [release_mr.txt, release_branch.txt] }
+# merge_release_mr:
+#   stage: release_merge
+#   needs: ["approve_release_mr"]
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH == "bugfix/v1"'
+#   script:
+#     - |
+#       python3 - <<'EOF'
+#       import os,requests
+#       iid=open("release_mr.txt").read().strip()
+#       token=os.getenv("GITLAB_TOKEN")
+#       gitlab=os.getenv("CI_SERVER_URL")
+#       pid=os.getenv("CI_PROJECT_ID")
+
+#       r=requests.put(
+#         f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge",
+#         headers={"PRIVATE-TOKEN":token})
+#       print(r.text)
+#       EOF
+#   artifacts: { paths: [release_mr.txt, release_branch.txt] }
+##############################################################
+# 7) RELEASE → PROD
+##############################################################
+create_prod_mr:
+  stage: prod_mr
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+
+      source=os.getenv("CI_COMMIT_BRANCH")
+      target="main"
+
+      r=requests.post(
+        f"{gitlab}/api/v4/projects/{pid}/merge_requests",
+        headers={"PRIVATE-TOKEN":token},
+        json={"source_branch":source,"target_branch":target,
+              "title":"Promote release → prod"})
+      iid=r.json()["iid"]
+      open("prod_mr.txt","w").write(str(iid))
+      EOF
+  artifacts: { paths: [prod_mr.txt] }
+
+approve_prod_mr:
+  stage: prod_approve
+  needs: ["create_prod_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+      iid=open("prod_mr.txt").read().strip()
+
+      r=requests.post(
+        f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve",
+        headers={"PRIVATE-TOKEN":token})
+      print(r.text)
+      EOF
+  artifacts: { paths: [prod_mr.txt] }
+merge_prod_mr:
+  stage: prod_merge
+  needs: ["approve_prod_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests,datetime
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+      iid=open("prod_mr.txt").read().strip()
+
+      # merge to main
+      r=requests.put(
+        f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge",
+        headers={"PRIVATE-TOKEN":token})
+      print(r.text)
+      EOF
+  artifacts: { paths: [prod_mr.txt] }
+##############################################################
+# 8) TAG AFTER PROD MERGE
+##############################################################
+create_tag:
+  stage: tag
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests,datetime
+
+      token=os.getenv("GITLAB_TOKEN")
+      gitlab=os.getenv("CI_SERVER_URL")
+      pid=os.getenv("CI_PROJECT_ID")
+
+      version="v"+datetime.datetime.now().strftime("%Y%m%d%H%M")
+
+      r=requests.post(
+        f"{gitlab}/api/v4/projects/{pid}/repository/tags",
+        headers={"PRIVATE-TOKEN":token},
+        json={"tag_name":version,"ref":"main"})
+
+      print("Created tag:", version)
+      EOF
+
+##############################################################
+# HOTFIX FLOW (full: auto MR → approve → merge → sync dev)
+##############################################################
+
+# 1) CREATE HOTFIX MR → PROD
+create_hotfix_mr:
+  stage: hotfix_mr
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      source = os.getenv("CI_COMMIT_BRANCH")
+      target = os.getenv("PROD_BRANCH")
+      token = os.getenv("GITLAB_TOKEN")
+
+      headers = {"PRIVATE-TOKEN": token}
+
+      # Check if MR exists
+      url = f"{gitlab}/api/v4/projects/{pid}/merge_requests?source_branch={source}&target_branch={target}&state=opened"
+      r = requests.get(url, headers=headers)
+      data = r.json()
+
+      if data:
+          iid = data[0]["iid"]
+          print(f"ℹ️ HOTFIX MR already exists: {iid}")
+      else:
+          payload = {"source_branch": source, "target_branch": target, "title": f"HOTFIX: {source} → {target}"}
+          r = requests.post(f"{gitlab}/api/v4/projects/{pid}/merge_requests", headers=headers, json=payload)
+          iid = r.json()["iid"]
+          print(f"🔥 Created NEW HOTFIX MR: {iid}")
+
+      with open("hotfix_mr.txt", "w") as f:
+          f.write(str(iid))
+      EOF
+  artifacts:
+    paths: [hotfix_mr.txt]
+
+# 2) APPROVE HOTFIX MR
+approve_hotfix_mr:
+  stage: hotfix_approve
+  needs: ["create_hotfix_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+      iid = open("hotfix_mr.txt").read().strip()
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+
+      url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve"
+      r = requests.post(url, headers={"PRIVATE-TOKEN": token})
+      print("Approve:", r.status_code, r.text)
+      EOF
+  artifacts:
+    paths: [hotfix_mr.txt]
+
+# 3) MERGE HOTFIX MR SAFELY
+merge_hotfix_mr:
+  stage: hotfix_merge
+  needs: ["approve_hotfix_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+
+      gitlab = os.getenv("CI_SERVER_URL")
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+      iid = open("hotfix_mr.txt").read().strip()
+
+      # Fetch MR details
+      mr_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}"
+      r = requests.get(mr_url, headers={"PRIVATE-TOKEN": token})
+      mr_info = r.json()
+
+      merge_status = mr_info.get("merge_status")
+      print(f"ℹ️ Merge status: {merge_status}")
+
+      if merge_status != "can_be_merged":
+          print(f"⚠️ MR {iid} cannot be merged safely. Exit safely.")
+          raise SystemExit(0)
+
+      merge_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge"
+      payload = {"merge_when_pipeline_succeeds": True, "should_remove_source_branch": True}
+      r2 = requests.put(merge_url, headers={"PRIVATE-TOKEN": token}, json=payload)
+      print("Merge:", r2.status_code, r2.text)
+      EOF
+  artifacts:
+    paths: [hotfix_mr.txt]
+
+sync_hotfix_to_branches:
+  stage: hotfix_sync
+  needs: ["merge_hotfix_mr"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests, sys, re, urllib.parse
+
+      gitlab = os.getenv("CI_SERVER_URL").rstrip('/')
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+      source = os.getenv("CI_COMMIT_BRANCH")
+      base_branch = os.getenv("BASE_BRANCH", "dev")
+      headers = {"PRIVATE-TOKEN": token}
+
+      # Get all branches and find release/* branches
+      br_url = f"{gitlab}/api/v4/projects/{pid}/repository/branches"
+      r = requests.get(br_url, headers=headers)
+      if r.status_code != 200:
+          print("❌ Failed to list branches:", r.status_code, r.text)
+          sys.exit(1)
+
+      branches = [b["name"] for b in r.json()]
+      release_branches = [b for b in branches if re.match(r"^release\/", b)]
+
+      targets = [base_branch] + release_branches
+      created = []
+
+      for target in targets:
+          # Avoid creating MR to the same branch
+          if target == source:
+              continue
+
+          # Check if MR exists
+          list_url = f"{gitlab}/api/v4/projects/{pid}/merge_requests?source_branch={urllib.parse.quote(source, safe='')}&target_branch={urllib.parse.quote(target, safe='')}&state=opened"
+          rlist = requests.get(list_url, headers=headers)
+          if rlist.status_code != 200:
+              print(f"⚠️ Failed to check MR for target {target}: {rlist.status_code} {rlist.text}")
+              continue
+          if rlist.json():
+              iid = rlist.json()[0]["iid"]
+              print(f"ℹ️ Sync MR already exists for {target}: IID={iid}")
+              created.append((target, iid))
+              continue
+
+          payload = {"source_branch": source, "target_branch": target, "title": f"Sync HOTFIX {source} → {target}"}
+          rcreate = requests.post(f"{gitlab}/api/v4/projects/{pid}/merge_requests", headers=headers, json=payload)
+          if rcreate.status_code in (200,201):
+              iid = rcreate.json()["iid"]
+              print(f"🔄 Created Sync MR: {source} → {target} (IID={iid})")
+              created.append((target, iid))
+          else:
+              print(f"❌ Failed to create MR to {target}: {rcreate.status_code} {rcreate.text}")
+
+      # Write all created MR iids to file (one per line)
+      with open("hotfix_sync_list.txt", "w") as f:
+          for t,i in created:
+              f.write(f"{t}:{i}\n")
+      EOF
+  artifacts:
+    paths:
+      - hotfix_sync_list.txt
+
+approve_hotfix_sync:
+  stage: hotfix_sync
+  needs: ["sync_hotfix_to_branches"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os,requests
+
+      if not os.path.exists("hotfix_sync_list.txt"):
+          print("❌ hotfix_sync_list.txt missing, cannot approve")
+          exit(1)
+
+      gitlab = os.getenv("CI_SERVER_URL").rstrip('/')
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+      headers = {"PRIVATE-TOKEN": token}
+
+      with open("hotfix_sync_list.txt") as f:
+          lines = [l.strip() for l in f if l.strip()]
+
+      for line in lines:
+          target,iid = line.split(":",1)
+          print(f"➡ Approving sync MR IID={iid} → target={target}")
+          r = requests.post(f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/approve", headers=headers)
+          print("Approve:", r.status_code, r.text)
+      EOF
+  artifacts:
+    paths:
+      - hotfix_sync_list.txt
+
+merge_hotfix_sync:
+  stage: hotfix_sync
+  needs: ["approve_hotfix_sync"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^hotfix\//'
+  script:
+    - |
+      python3 - <<'EOF'
+      import os, requests
+
+      if not os.path.exists("hotfix_sync_list.txt"):
+          print("❌ hotfix_sync_list.txt missing, cannot merge")
+          exit(1)
+
+      gitlab = os.getenv("CI_SERVER_URL").rstrip('/')
+      pid = os.getenv("CI_PROJECT_ID")
+      token = os.getenv("GITLAB_TOKEN")
+      headers = {"PRIVATE-TOKEN": token}
+
+      with open("hotfix_sync_list.txt") as f:
+          lines = [l.strip() for l in f if l.strip()]
+
+      for line in lines:
+          target,iid = line.split(":",1)
+          print(f"➡ Attempting merge for sync MR IID={iid} → target={target}")
+          r = requests.put(f"{gitlab}/api/v4/projects/{pid}/merge_requests/{iid}/merge", headers=headers, json={"should_remove_source_branch": False})
+          print("Merge response:", r.status_code, r.text)
+      EOF
+  artifacts:
+    paths:
+      - hotfix_sync_list.txt
