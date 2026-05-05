@@ -1,0 +1,33 @@
+name: Deploy App to EC2
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v3
+
+    - name: Deploy to EC2 via SSH
+      uses: appleboy/ssh-action@master
+      with:
+        host: ${{ secrets.EC2_HOST }}
+        username: ${{ secrets.EC2_USER }}
+        key: ${{ secrets.EC2_SSH_KEY }}
+        script: |
+          # Assuming the repository is cloned into a folder named matching the repo name or 'insurance-exchange-app'
+          # Fallback to creating it if it doesn't exist, though typically you'd git clone manually first as per Step 7
+          cd ~/insurance-exchange-app || exit 1
+          
+          # Pull the latest code
+          git pull origin main
+          
+          # Build and restart the Docker container
+          docker-compose -f docker-compose.prod.yml up --build -d
+          
+          # Clean up old unused images to save disk space
+          docker image prune -f
